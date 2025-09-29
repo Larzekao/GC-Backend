@@ -52,7 +52,7 @@ class Rol(models.Model):
 
     def usuarios_count(self):
         """Contar usuarios con este rol"""
-        return self.usuarios.count()
+        return self.grupo.user_set.count()
 
 
 class Usuario(AbstractUser):
@@ -69,6 +69,7 @@ class Usuario(AbstractUser):
     numero_carnet = models.CharField(max_length=20, blank=True, help_text="Número de carnet de identidad")
     ciudad_emision = models.CharField(max_length=50, blank=True, help_text="Ciudad/Departamento de emisión (ej. SC, LP, CB)")
     nacionalidad = models.CharField(max_length=50, default='boliviana', help_text="Nacionalidad del usuario")
+    fecha_nacimiento = models.DateField(blank=True, null=True, help_text="Fecha de nacimiento del usuario")
 
     # Datos financieros
     nit = models.CharField(max_length=20, blank=True, help_text="NIT para facturación")
@@ -541,11 +542,30 @@ class BitacoraManager:
                 data = {}
                 for field in obj._meta.fields:
                     value = getattr(obj, field.name)
-                    # Convertir valores no serializables
-                    if hasattr(value, 'pk'):
+                    # Convertir valores no serializables a formas JSON-friendly
+                    from datetime import datetime, date
+                    from decimal import Decimal
+                    import uuid
+
+                    if value is None:
+                        data[field.name] = None
+                    elif hasattr(value, 'url'):
+                        # FieldFile / ImageFieldFile etc.
+                        try:
+                            data[field.name] = value.url
+                        except Exception:
+                            data[field.name] = str(value)
+                    elif hasattr(value, 'pk') and not isinstance(value, (str, int, float)):
+                        # Relaciones a otros modelos -> usar str() del objeto
                         data[field.name] = str(value)
                     elif isinstance(value, (list, tuple)):
                         data[field.name] = list(value)
+                    elif isinstance(value, (datetime, date)):
+                        data[field.name] = value.isoformat()
+                    elif isinstance(value, Decimal):
+                        data[field.name] = str(value)
+                    elif isinstance(value, uuid.UUID):
+                        data[field.name] = str(value)
                     else:
                         data[field.name] = value
                 return data

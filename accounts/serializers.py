@@ -18,10 +18,12 @@ class RolSerializer(serializers.ModelSerializer):
         help_text="Lista de IDs de permisos a asignar al rol"
     )
     usuarios_count = serializers.SerializerMethodField(read_only=True)
+    fecha_creacion = serializers.DateTimeField(source='created_at', read_only=True)
+    fecha_modificacion = serializers.DateTimeField(source='updated_at', read_only=True)
 
     class Meta:
         model = models.Rol
-        fields = ['id', 'nombre', 'descripcion', 'permisos', 'permisos_ids', 'usuarios_count']
+        fields = ['id', 'nombre', 'descripcion', 'permisos', 'permisos_ids', 'usuarios_count', 'fecha_creacion', 'fecha_modificacion']
         read_only_fields = ['id']
 
     def get_usuarios_count(self, obj):
@@ -52,12 +54,14 @@ class RolSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         """Crear rol con grupo y permisos"""
-        permisos_ids = validated_data.pop('permisos_ids', [])
-        grupo_data = validated_data.pop('grupo', {})
+        permisos_ids = validated_data.pop('permisos_ids', []) or validated_data.pop('permisos', [])
+        nombre = validated_data.pop('nombre', None)
 
         # Crear el grupo
-        grupo_name = grupo_data.get('name')
-        grupo = Group.objects.create(name=grupo_name)
+        if nombre:
+            grupo = Group.objects.create(name=nombre)
+        else:
+            raise serializers.ValidationError("El nombre del rol es requerido")
 
         # Crear el rol
         rol = models.Rol.objects.create(grupo=grupo, **validated_data)
@@ -71,12 +75,12 @@ class RolSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         """Actualizar rol, grupo y permisos"""
-        permisos_ids = validated_data.pop('permisos_ids', [])
-        grupo_data = validated_data.pop('grupo', {})
+        permisos_ids = validated_data.pop('permisos_ids', []) or validated_data.pop('permisos', [])
+        nombre = validated_data.pop('nombre', None)
 
         # Actualizar grupo
-        if 'name' in grupo_data:
-            instance.grupo.name = grupo_data['name']
+        if nombre:
+            instance.grupo.name = nombre
             instance.grupo.save()
 
         # Actualizar rol
@@ -104,7 +108,7 @@ class UsuarioSerializer(serializers.ModelSerializer):
         model = Usuario
         fields = [
             'id', 'username', 'email', 'first_name', 'last_name',
-            'telefono', 'telefono_fijo', 'estado', 'foto_perfil',
+            'telefono', 'telefono_fijo', 'fecha_nacimiento', 'estado', 'foto_perfil',
             'numero_carnet', 'ciudad_emision', 'nacionalidad',
             'nit', 'metodo_pago_preferido', 'banco_entidad',
             'password', 'password_confirm', 'is_active', 'is_staff', 'is_superuser',
@@ -359,7 +363,7 @@ class UsuarioProfileSerializer(serializers.ModelSerializer):
         model = Usuario
         fields = [
             'id', 'username', 'email', 'first_name', 'last_name',
-            'telefono', 'foto_perfil', 'rol_display', 'residente_info',
+            'telefono', 'fecha_nacimiento', 'foto_perfil', 'rol_display', 'residente_info',
             'is_active', 'date_joined', 'last_login'
         ]
         read_only_fields = ['id', 'username', 'is_active', 'date_joined', 'last_login']

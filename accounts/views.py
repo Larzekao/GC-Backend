@@ -15,19 +15,26 @@ from datetime import timedelta
 
 from . import models, serializers, permissions
 from .models import BitacoraManager
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAuthenticated, AllowAny
+from django.shortcuts import get_object_or_404
+from rest_framework import status
+from .serializers_auth import CustomTokenObtainPairSerializer
 
 Usuario = get_user_model()
 
 
 class RolViewSet(viewsets.ModelViewSet):
     """ViewSet para gestión de roles"""
-    queryset = models.Rol.objects.all()
+    queryset = models.Rol.objects.all().select_related('grupo')
     serializer_class = serializers.RolSerializer
     permission_classes = [permissions.IsAdmin]
     filter_backends = [SearchFilter, OrderingFilter]
-    search_fields = ['nombre', 'descripcion']
-    ordering_fields = ['nombre']
-    ordering = ['nombre']
+    search_fields = ['grupo__name', 'descripcion']
+    ordering_fields = ['grupo__name', 'descripcion']
+    ordering = ['grupo__name']
 
     def perform_create(self, serializer):
         """Crear rol con registro en bitácora"""
@@ -160,6 +167,24 @@ class RolViewSet(viewsets.ModelViewSet):
                 'id': permiso.id,
                 'name': permiso.name,
                 'codename': permiso.codename,
+                'app_label': permiso.content_type.app_label,
+                'model': permiso.content_type.model,
+                'content_type_id': permiso.content_type_id
+            })
+        return Response(data)
+
+    @action(detail=True, methods=['get'], permission_classes=[permissions.IsAdmin])
+    def permisos(self, request, pk=None):
+        """Obtener los permisos de un rol específico"""
+        rol = self.get_object()
+        permisos = rol.grupo.permissions.select_related('content_type').all()
+        data = []
+        for permiso in permisos:
+            data.append({
+                'id': permiso.id,
+                'name': permiso.name,
+                'codename': permiso.codename,
+                'content_type': permiso.content_type.model,
                 'app_label': permiso.content_type.app_label,
                 'model': permiso.content_type.model,
                 'content_type_id': permiso.content_type_id
@@ -660,6 +685,108 @@ class UsuarioViewSet(viewsets.ModelViewSet):
                 'details': str(e)
             }, status=status.HTTP_400_BAD_REQUEST)
 
+    @action(detail=False, methods=['put'], permission_classes=[IsAuthenticated])
+    def profile(self, request):
+        """Actualizar perfil del usuario actual"""
+        user = request.user
+        
+        # Solo permitir actualizar ciertos campos del perfil
+        allowed_fields = ['first_name', 'last_name', 'telefono', 'telefono_fijo', 
+                         'numero_carnet', 'ciudad_emision', 'fecha_nacimiento', 'nit', 'metodo_pago_preferido', 'banco_entidad']
+        
+        # Filtrar solo los campos permitidos
+        update_data = {k: v for k, v in request.data.items() if k in allowed_fields}
+        
+        if not update_data:
+            return Response({
+                'error': 'No se proporcionaron campos válidos para actualizar'
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            # Capturar datos anteriores para bitácora
+            old_data = {field: getattr(user, field, None) for field in allowed_fields}
+            
+            # Actualizar campos
+            for field, value in update_data.items():
+                setattr(user, field, value)
+            
+            user.save()
+
+            # Registrar en bitácora
+            BitacoraManager.log_update(
+                user=request.user,
+                model_name='Usuario',
+                obj=user,
+                old_data=old_data,
+                description=f"Usuario actualizó su perfil",
+                ip_address=self.get_client_ip(),
+                user_agent=request.META.get('HTTP_USER_AGENT', ''),
+                url=request.build_absolute_uri(),
+                method=request.method
+            )
+
+            # Serializar respuesta
+            serializer = serializers.UsuarioProfileSerializer(user)
+            return Response({
+                'message': 'Perfil actualizado exitosamente',
+                'user': serializer.data
+            })
+
+        except Exception as e:
+            return Response({
+                'error': f'Error al actualizar perfil: {str(e)}'
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=['post'], permission_classes=[IsAuthenticated])
+    def change_my_password(self, request):
+        """Cambiar contraseña del usuario actual"""
+        user = request.user
+        current_password = request.data.get('current_password')
+        new_password = request.data.get('new_password')
+
+        if not current_password or not new_password:
+            return Response({
+                'error': 'Se requieren current_password y new_password'
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        # Verificar contraseña actual
+        if not user.check_password(current_password):
+            return Response({
+                'error': 'La contraseña actual es incorrecta'
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        # Validar nueva contraseña
+        if len(new_password) < 8:
+            return Response({
+                'error': 'La nueva contraseña debe tener al menos 8 caracteres'
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            # Cambiar contraseña
+            user.set_password(new_password)
+            user.save()
+
+            # Registrar en bitácora
+            BitacoraManager.log_update(
+                user=request.user,
+                model_name='Usuario',
+                obj=user,
+                description=f"Usuario cambió su contraseña",
+                ip_address=self.get_client_ip(),
+                user_agent=request.META.get('HTTP_USER_AGENT', ''),
+                url=request.build_absolute_uri(),
+                method=request.method
+            )
+
+            return Response({
+                'message': 'Contraseña cambiada exitosamente'
+            })
+
+        except Exception as e:
+            return Response({
+                'error': f'Error al cambiar contraseña: {str(e)}'
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
     def get_client_ip(self):
         """Obtener la IP del cliente desde la request"""
         x_forwarded_for = self.request.META.get('HTTP_X_FORWARDED_FOR')
@@ -668,6 +795,109 @@ class UsuarioViewSet(viewsets.ModelViewSet):
         else:
             ip = self.request.META.get('REMOTE_ADDR')
         return ip
+
+
+
+class CustomTokenObtainPairView(TokenObtainPairView):
+    serializer_class = CustomTokenObtainPairSerializer
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def logout(request):
+    """Logout from current device by blacklisting the provided refresh token."""
+    refresh_token = request.data.get('refresh')
+    if not refresh_token:
+        return Response({'error': 'refresh token is required'}, status=status.HTTP_400_BAD_REQUEST)
+
+    # Parse refresh token
+    try:
+        token = RefreshToken(refresh_token)
+    except Exception as e:
+        # Could not parse the refresh token
+        BitacoraManager.log_update(
+            user=request.user,
+            model_name='Auth',
+            obj=request.user,
+            description='Logout failed - invalid refresh token',
+            ip_address=request.META.get('REMOTE_ADDR'),
+            user_agent=request.META.get('HTTP_USER_AGENT', ''),
+            url=request.path,
+            method=request.method
+        )
+        return Response({'error': 'Invalid refresh token', 'details': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    # Blacklist the token
+    try:
+        token.blacklist()
+    except Exception as e:
+        BitacoraManager.log_update(
+            user=request.user,
+            model_name='Auth',
+            obj=request.user,
+            description='Logout failed - could not blacklist token',
+            ip_address=request.META.get('REMOTE_ADDR'),
+            user_agent=request.META.get('HTTP_USER_AGENT', ''),
+            url=request.path,
+            method=request.method
+        )
+        return Response({'error': 'Could not blacklist token', 'details': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    BitacoraManager.log_update(
+        user=request.user,
+        model_name='Auth',
+        obj=request.user,
+        description='Logout from device (blacklisted refresh token)',
+        ip_address=request.META.get('REMOTE_ADDR'),
+        user_agent=request.META.get('HTTP_USER_AGENT', ''),
+        url=request.path,
+        method=request.method
+    )
+
+    return Response({'message': 'Logged out from device'}, status=status.HTTP_200_OK)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def logout_all(request):
+    """Logout from all devices by blacklisting all outstanding refresh tokens for the user."""
+    try:
+        from rest_framework_simplejwt.token_blacklist.models import OutstandingToken, BlacklistedToken
+
+        tokens = OutstandingToken.objects.filter(user_id=request.user.id)
+        count = 0
+        for t in tokens:
+            try:
+                BlacklistedToken.objects.get_or_create(token=t)
+                count += 1
+            except Exception as e:
+                # Log individual failures but continue
+                BitacoraManager.log_update(
+                    user=request.user,
+                    model_name='Auth',
+                    obj_str=str(request.user),
+                    description='Logout all - failed to blacklist one token',
+                    ip_address=request.META.get('REMOTE_ADDR'),
+                    user_agent=request.META.get('HTTP_USER_AGENT', ''),
+                    url=request.path,
+                    method=request.method
+                )
+                continue
+
+        BitacoraManager.log_update(
+            user=request.user,
+            model_name='Auth',
+            obj_str=str(request.user),
+            description=f'Logout from all devices (blacklisted {count} tokens)',
+            ip_address=request.META.get('REMOTE_ADDR'),
+            user_agent=request.META.get('HTTP_USER_AGENT', ''),
+            url=request.path,
+            method=request.method
+        )
+
+        return Response({'message': f'Logged out from all devices ({count} tokens blacklisted)'}, status=status.HTTP_200_OK)
+    except Exception as e:
+        return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
 
 class BitacoraViewSet(viewsets.ReadOnlyModelViewSet):
@@ -1382,3 +1612,99 @@ class VehiculoViewSet(viewsets.ModelViewSet):
         else:
             ip = self.request.META.get('REMOTE_ADDR')
         return ip
+
+
+class PermisoViewSet(viewsets.ReadOnlyModelViewSet):
+    """ViewSet de solo lectura para permisos del sistema"""
+    queryset = Permission.objects.all().select_related('content_type').order_by('content_type__app_label', 'content_type__model', 'codename')
+    permission_classes = [permissions.IsAdmin]
+    
+    def list(self, request, *args, **kwargs):
+        """Listar todos los permisos disponibles en el sistema"""
+        permisos = self.get_queryset()
+        data = []
+        for permiso in permisos:
+            data.append({
+                'id': permiso.id,
+                'name': permiso.name,
+                'codename': permiso.codename,
+                'content_type': permiso.content_type.model,
+                'app_label': permiso.content_type.app_label,
+                'model': permiso.content_type.model,
+                'content_type_id': permiso.content_type_id
+            })
+        return Response(data)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def residentes_completos(request):
+    """
+    Endpoint que devuelve todos los residentes tanto de la tabla Residente 
+    como usuarios con rol de residente (sin importar mayúsculas/minúsculas)
+    """
+    try:
+        from django.contrib.auth.models import Group
+        from django.db.models import Q
+        
+        residentes_data = []
+        
+        # 1. Obtener residentes registrados en la tabla Residente
+        residentes_tabla = models.Residente.objects.filter(estado=True).select_related(
+            'usuario', 'residencia'
+        )
+        
+        for residente in residentes_tabla:
+            residentes_data.append({
+                'id': residente.id,
+                'nombre': residente.nombre_completo.split()[0] if residente.nombre_completo else '',
+                'apellido': ' '.join(residente.nombre_completo.split()[1:]) if len(residente.nombre_completo.split()) > 1 else '',
+                'cedula': residente.cedula_principal or '',
+                'email': residente.email_principal or '',
+                'telefono': residente.telefono_principal or '',
+                'residencia_info': {
+                    'nombre': residente.residencia.nombre if residente.residencia else 'Sin residencia',
+                    'numero_unidad': residente.residencia.numero_unidad if residente.residencia else 'N/A'
+                },
+                'tipo': residente.tipo,
+                'origen': 'tabla_residente'
+            })
+        
+        # 2. Obtener usuarios con rol de residente (case-insensitive)
+        grupos_residente = Group.objects.filter(name__iexact='residente')
+        usuarios_residente = Usuario.objects.filter(
+            groups__in=grupos_residente,
+            is_active=True
+        ).exclude(
+            # Excluir usuarios que ya están en la tabla residente
+            id__in=residentes_tabla.filter(usuario__isnull=False).values_list('usuario_id', flat=True)
+        )
+        
+        for usuario in usuarios_residente:
+            residentes_data.append({
+                'id': f"user_{usuario.id}",  # Prefijo para distinguir de IDs de tabla residente
+                'nombre': usuario.first_name or 'Sin nombre',
+                'apellido': usuario.last_name or 'Sin apellido',
+                'cedula': usuario.numero_carnet or '',
+                'email': usuario.email or '',
+                'telefono': usuario.telefono or '',
+                'residencia_info': {
+                    'nombre': 'Usuario sin residencia asignada',
+                    'numero_unidad': 'N/A'
+                },
+                'tipo': 'residente_usuario',
+                'origen': 'usuario_rol'
+            })
+        
+        # Ordenar por apellido, nombre
+        residentes_data.sort(key=lambda x: (x['apellido'], x['nombre']))
+        
+        return Response({
+            'count': len(residentes_data),
+            'results': residentes_data
+        })
+        
+    except Exception as e:
+        return Response({
+            'error': f'Error obteniendo residentes: {str(e)}'
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
