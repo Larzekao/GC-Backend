@@ -28,7 +28,7 @@ urlpatterns = [
     # Las URLs de las API están ahora en aplicaciones especializadas
     # path('api/security/', include('security.urls')),
     # path('api/common-areas/', include('common_areas.urls')),
-    # path('api/finance/', include('finance.urls')),
+    path('api/finance/', include('finance.urls')),
     # path('api/maintenance/', include('maintenance.urls')),
     # path('api/communication/', include('communication.urls')),
     # path('api/analytics/', include('analytics.urls')),
